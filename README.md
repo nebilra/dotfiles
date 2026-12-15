@@ -1,6 +1,6 @@
 # 🎨 My Dotfiles
 
-This repository contains my personal dotfiles for a customized and efficient Linux setup. These configurations are tailored for a Wayland-based workflow using Hyprland as the window manager, along with various tools for an aesthetically pleasing and functional environment.
+This repository contains my personal dotfiles for a customized and efficient Linux setup. These configurations are tailored for a Wayland-based workflow using either Niri or Hyprland as the window manager, along with various tools for an aesthetically pleasing and functional environment.
 
 ## 🛠 Included Configurations
 
@@ -16,7 +16,9 @@ This repository contains my personal dotfiles for a customized and efficient Lin
 
 - **Waybar** – Status bar with custom modules and styling.
 
-- **Hyprland** – Dynamic tiling Wayland compositor with custom keybindings and effects.
+- **Niri** – Scrollable-tiling Wayland compositor with DMS (Dux Modular Shell).
+
+- **Hyprland** – Dynamic tiling Wayland compositor with JaKooLit and HyDE variants.
 
 - **MPV** – Minimal media player with tweaks for a better experience.
 
@@ -32,9 +34,8 @@ A big thanks to the Linux customization community for providing awesome ideas an
 
 ## 📦 Installation
 
-Before using this dotfiles be sure to install all the required applications. I recommend to use scripts found [here](https://github.com/JaKooLit) based on your linux distro.
-
-To use these dotfiles, you can clone the repository and create symbolic links to the appropriate locations:
+The installer targets Fedora. It installs the packages, fonts and icon themes the
+configurations use, then stows the dotfiles.
 
 #### Clone the repository
 
@@ -42,12 +43,37 @@ To use these dotfiles, you can clone the repository and create symbolic links to
 git clone https://github.com/your-username/dotfiles.git ~/.dotfiles
 ```
 
-#### Run the setup script (if available) or manually link files
+#### Run the installer
 
 ```
 cd ~/.dotfiles
-stow zsh nvim mpv dirs starship # And any other configs you want
-stow hyde # Or stow jakoolit based on your preferred hyprland look
+./install.sh
+```
+
+It asks which window manager to set up:
+
+- **niri** – niri with DMS (Dux Modular Shell)
+- **Hyprland** – then asks for either the **JaKooLit** or **HyDE** configuration
+
+The shared configs (zsh, nvim, kitty, tmux, yazi, mpv, …) are always stowed.
+To run without prompts, or to skip assets:
+
+```
+./install.sh -y --wm niri
+./install.sh -y --wm hyprland --flavor hyde
+./install.sh --dry-run              # show what would happen
+```
+
+Afterwards, log out and select the session in your display manager.
+
+#### Manual stowing
+
+If you only want some configs, stow them directly:
+
+```
+cd ~/.dotfiles
+stow zsh nvim kitty mpv starship
+stow niri                           # or: stow hyde / stow jakoolit
 ```
 
 ## 🖥 Screenshots

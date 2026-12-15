@@ -131,6 +131,94 @@ for entry in "${PROJECT_ARGS[@]}"; do
     esac
 done
 
+# ------------------------------------------------------------
+# Synthetic environment files
+# ------------------------------------------------------------
+
+MASK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/opencode-env-mask.XXXXXX")"
+chmod 700 "$MASK_ROOT"
+
+cleanup() {
+    rm -rf -- "$MASK_ROOT"
+}
+trap cleanup EXIT
+
+declare -A MASKED_ENV_PATHS=()
+
+mask_project_env_files() {
+    local dir="$1"
+    local file
+    local fake
+    local index=0
+
+    # Fail closed on environment-file symlinks.
+    while IFS= read -r -d '' file; do
+        echo "error: environment-file symlink detected: $file" >&2
+        exit 1
+    done < <(
+        find "$dir" -type l \
+            \( -name '.env*' -o -name '.envrc' \) \
+            ! -name '.env.example' \
+            -print0
+    )
+
+    while IFS= read -r -d '' file; do
+
+        # Avoid duplicate overlays when project directories overlap.
+        [[ -n "${MASKED_ENV_PATHS[$file]:-}" ]] && continue
+
+        MASKED_ENV_PATHS["$file"]=1
+
+        index=$((index + 1))
+        fake="$MASK_ROOT/$index.env"
+
+        # Preserve comments and variable declarations,
+        # but replace actual values with synthetic ones.
+        if ! awk '
+        {
+            if ($0 ~ /^[[:space:]]*#/ || $0 ~ /^[[:space:]]*$/) {
+                print
+                next
+            }
+
+            if (match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/)) {
+                prefix = substr($0, 1, RLENGTH)
+                key = prefix
+                sub(/^[[:space:]]*(export[[:space:]]+)?/, "", key)
+                sub(/[[:space:]]*=.*/, "", key)
+
+                printf "%s\"__OPENCODE_SANDBOX_%s__\"\n", prefix, key
+                next
+            }
+
+            print "# [Original configuration line omitted]"
+        }
+        ' "$file" > "$fake"; then
+            echo "error: failed to mask environment file: $file" >&2
+            exit 1
+        fi
+
+        chmod 444 "$fake"
+
+        ENV_MASK_ARGS+=(
+            --ro-bind "$fake" "$file"
+        )
+
+        echo "Masked environment file: $file"
+
+    done < <(
+        find "$dir" -type f \
+            \( -name '.env*' -o -name '.envrc' \) \
+            ! -name '.env.example' \
+            -print0
+    )
+}
+
+ENV_MASK_ARGS=()
+
+for dir in "${RW_DIRS[@]}" "${RO_DIRS[@]}"; do
+    mask_project_env_files "$dir"
+done
 
 # ------------------------------------------------------------
 # Sandbox storage
@@ -319,13 +407,13 @@ fi
 
 CLAUDE_DIR="$HOME/.claude"
 CLAUDE_MEM_DIR="$HOME/.claude-mem"
-CLAUDE_JSON="$HOME/.claude.json"
+CLAUDE_CONFIG="$HOME/.config/claude"
 
 if [[ -d "$CLAUDE_DIR" ]]; then
     BWRAP_ARGS+=(
         --bind "$CLAUDE_DIR" "$SANDBOX_HOME/.claude"
         --bind "$CLAUDE_MEM_DIR" "$SANDBOX_HOME/.claude-mem"
-        --bind "$CLAUDE_JSON" "$SANDBOX_HOME/.claude.json"
+        --bind "$CLAUDE_CONFIG" "$SANDBOX_HOME/.config/claude"
     )
 fi
 
@@ -372,6 +460,13 @@ for dir in "${RO_DIRS[@]}"; do
     )
 done
 
+# ------------------------------------------------------------
+# Environment masking overlays
+#
+# Must be applied AFTER project mounts.
+# ------------------------------------------------------------
+
+BWRAP_ARGS+=("${ENV_MASK_ARGS[@]}")
 
 # ------------------------------------------------------------
 # Working directory
@@ -402,4 +497,4 @@ BWRAP_ARGS+=(
 # Execute sandbox
 # ------------------------------------------------------------
 
-exec "$BWRAP" "${BWRAP_ARGS[@]}"
+"$BWRAP" "${BWRAP_ARGS[@]}"
