@@ -21,6 +21,9 @@ set -euo pipefail
 #   opencode-sandbox ~/project -- --some-opencode-arg
 #       Arguments after "--" are passed to OpenCode.
 #
+#   opencode-sandbox ~/project --mobile
+#       Starts a project-scoped HTTP server and attaches the TUI.
+#
 # Everything before --ro is RW.
 # Everything after --ro is RO.
 #
@@ -45,6 +48,12 @@ if [[ -z "$OPENCODE" ]]; then
     exit 1
 fi
 
+BASH_BIN="$(command -v bash)"
+
+MOBILE_MODE=false
+MOBILE_PORT="${OPENCODE_MOBILE_PORT:-4096}"
+MOBILE_PASSWORD=""
+MOBILE_PASSWORD_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/opencode-sandbox/mobile-password"
 
 # ------------------------------------------------------------
 # Parse arguments
@@ -69,6 +78,11 @@ for arg in "$@"; do
         continue
     fi
 
+    if [[ "$arg" == "--mobile" ]]; then
+        MOBILE_MODE=true
+        continue
+    fi
+
     if [[ "$arg" == "--ro" ]]; then
         READ_ONLY=true
         continue
@@ -88,6 +102,40 @@ done
 
 if [[ ${#PROJECT_ARGS[@]} -eq 0 ]]; then
     PROJECT_ARGS=("rw:$PWD")
+fi
+
+
+# ------------------------------------------------------------
+# Validate mobile configuration
+# ------------------------------------------------------------
+
+if [[ "$MOBILE_MODE" == true ]]; then
+
+    if [[ ! "$MOBILE_PORT" =~ ^[0-9]+$ ]] ||
+       (( MOBILE_PORT < 1 || MOBILE_PORT > 65535 )); then
+        echo "error: invalid mobile port: $MOBILE_PORT" >&2
+        exit 1
+    fi
+
+    if ! command -v openssl >/dev/null 2>&1; then
+        echo "error: openssl is required for mobile mode" >&2
+        exit 1
+    fi
+
+    mkdir -p "$(dirname "$MOBILE_PASSWORD_FILE")"
+    chmod 700 "$(dirname "$MOBILE_PASSWORD_FILE")"
+
+    if [[ ! -s "$MOBILE_PASSWORD_FILE" ]]; then
+        openssl rand -hex 24 > "$MOBILE_PASSWORD_FILE"
+        chmod 600 "$MOBILE_PASSWORD_FILE"
+    fi
+
+    MOBILE_PASSWORD="$(< "$MOBILE_PASSWORD_FILE")"
+
+    if [[ -z "$MOBILE_PASSWORD" ]]; then
+        echo "error: mobile password file is empty" >&2
+        exit 1
+    fi
 fi
 
 
@@ -299,8 +347,8 @@ BWRAP_ARGS=(
 
     # Fresh device namespace.
     --dev /dev
-    
-    # Give access to sound devices for notifications
+
+    # Give access to sound devices for notifications.
     --dev-bind /dev/snd /dev/snd
 
     # Temporary filesystem.
@@ -323,7 +371,6 @@ BWRAP_ARGS=(
 
     --setenv TERM "$HOST_TERM"
     --setenv LANG "$HOST_LANG"
-
 
     # Optional terminal/editor variables.
 )
@@ -372,6 +419,13 @@ BWRAP_ARGS+=(
     --bind "$HOME/.agents" "$SANDBOX_HOME/.agents"
     --bind "$HOME/.agent-browser" "$SANDBOX_HOME/.agent-browser"
 )
+
+# Mobile server authentication.
+if [[ "$MOBILE_MODE" == true ]]; then
+    BWRAP_ARGS+=(
+        --setenv OPENCODE_PASSWORD "$MOBILE_PASSWORD"
+    )
+fi
 
 
 # ------------------------------------------------------------
@@ -485,12 +539,100 @@ BWRAP_ARGS+=(
 # Execute OpenCode
 # ------------------------------------------------------------
 
-BWRAP_ARGS+=(
-    --
-    "$OPENCODE"
-    "--standalone"
-    "${OPENCODE_ARGS[@]}"
-)
+if [[ "$MOBILE_MODE" == true ]]; then
+
+    echo
+    echo "Starting OpenCode with mobile access..."
+    echo
+    echo "  Server:   http://<HOST-IP>:$MOBILE_PORT"
+    echo "  Username: opencode"
+    echo "  Password: $MOBILE_PASSWORD"
+    echo
+    echo "Keep this terminal running while using mobile access."
+    echo "The desktop TUI will connect to the same server."
+    echo
+
+    BWRAP_ARGS+=(
+        --
+        "$BASH_BIN"
+        -c '
+            set -euo pipefail
+
+            OPENCODE_BIN="$1"
+            PORT="$2"
+            shift 2
+
+            SERVER_LOG="$(mktemp /tmp/opencode-server.XXXXXX.log)"
+
+            cleanup() {
+                if [[ -n "${SERVER_PID:-}" ]]; then
+                    kill "$SERVER_PID" 2>/dev/null || true
+                    wait "$SERVER_PID" 2>/dev/null || true
+                fi
+
+                rm -f "$SERVER_LOG"
+            }
+
+            trap cleanup EXIT
+            trap "exit 130" INT
+            trap "exit 143" TERM
+
+            # Start the project-scoped HTTP server.
+            "$OPENCODE_BIN" serve \
+                --hostname 0.0.0.0 \
+                --port "$PORT" \
+                > "$SERVER_LOG" 2>&1 &
+
+            SERVER_PID=$!
+
+            # Wait for the server to become available.
+            READY=false
+
+            for ((i = 0; i < 300; i++)); do
+
+                if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+                    echo "error: OpenCode server exited unexpectedly" >&2
+                    cat "$SERVER_LOG" >&2
+                    exit 1
+                fi
+
+                if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+                    READY=true
+                    break
+                fi
+
+                sleep 0.2
+            done
+
+            if [[ "$READY" != true ]]; then
+                echo "error: timed out waiting for OpenCode server" >&2
+                cat "$SERVER_LOG" >&2
+                exit 1
+            fi
+
+            echo "OpenCode server is ready."
+            echo
+
+            # Attach the desktop TUI to the same server.
+            "$OPENCODE_BIN" \
+                --server "http://127.0.0.1:$PORT" \
+                "$@"
+        ' _
+        "$OPENCODE"
+        "$MOBILE_PORT"
+        "${OPENCODE_ARGS[@]}"
+    )
+
+else
+
+    BWRAP_ARGS+=(
+        --
+        "$OPENCODE"
+        "--standalone"
+        "${OPENCODE_ARGS[@]}"
+    )
+
+fi
 
 
 # ------------------------------------------------------------
