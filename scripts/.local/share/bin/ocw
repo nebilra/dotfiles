@@ -207,6 +207,7 @@ mask_project_env_files() {
         find "$dir" -type l \
             \( -name '.env*' -o -name '.envrc' \) \
             ! -name '.env.example' \
+            ! -name '.env.schema' \
             -print0
     )
 
@@ -258,6 +259,7 @@ mask_project_env_files() {
         find "$dir" -type f \
             \( -name '.env*' -o -name '.envrc' \) \
             ! -name '.env.example' \
+            ! -name '.env.schema' \
             -print0
     )
 }
